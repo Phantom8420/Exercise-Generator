@@ -94,6 +94,11 @@ export default function Home() {
               </Card>
             )}
 
+            <Card onPress={() => router.push('/hyrox')} label="Open HYROX sessions">
+              <Txt v="heading">HYROX anywhere</Txt>
+              <Txt color="muted">Race stations and runs, with little or no kit.</Txt>
+            </Card>
+
             <Card>
               <Row>
                 <Stat label="Volume this week" value={u.volume(d.week.reduce((s, x) => s + x.value, 0))} />

@@ -1,12 +1,14 @@
 import * as Haptics from 'expo-haptics';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
-import { getExercise } from '../db/repo/exercises';
+import { getSetting, setSetting } from '../db/repo/core';
+import { exercisesById, getExercise } from '../db/repo/exercises';
 import { deleteSet, equivalenceFor, listDebts, logSet } from '../db/repo/debts';
-import { activeDayFor } from '../db/repo/routines';
+import { activeDayFor, type RoutineDay } from '../db/repo/routines';
 import { activeSession, addProgressPhoto, deleteSession, endSession, lastSetFor, setsForSession, startSession } from '../db/repo/workouts';
 import { today, weekdayOf } from '../domain/dates';
+import { HYROX_WORKOUTS, nextMove } from '../domain/hyrox';
 import { displayWeight, storeWeight } from '../domain/units';
 import { pickExercise } from '../state/pick';
 import { useUnits } from '../ui/format';
@@ -25,10 +27,13 @@ interface Target {
   debtId: number | null;
 }
 
+const repRange = (e: { repMin: number; repMax: number }) => (e.repMin === e.repMax ? `${e.repMax}` : `${e.repMin}–${e.repMax}`);
+
 export default function Workout() {
   const u = useUnits();
   const write = useWrite();
   const now = today();
+  const { preset } = useLocalSearchParams<{ preset?: string }>();
   const [target, setTarget] = useState<Target | null>(null);
   const [weight, setWeight] = useState('0');
   const [reps, setReps] = useState(10);
@@ -38,11 +43,23 @@ export default function Workout() {
   const [photoError, setPhotoError] = useState<string | null>(null);
 
   const state = useData(async (db) => {
-    const [day, session, debts] = await Promise.all([activeDayFor(db, weekdayOf(now)), activeSession(db), listDebts(db)]);
+    const [routineDay, session, debts] = await Promise.all([activeDayFor(db, weekdayOf(now)), activeSession(db), listDebts(db)]);
+    // A ready-made workout replaces today's plan; the saved key lets "Resume workout" find it again.
+    const [savedFor, savedId] = ((await getSetting(db, 'presetSession')) ?? '').split('|');
+    const home = HYROX_WORKOUTS.find((h) => h.id === (preset ?? (session?.startedAt === savedFor ? savedId : undefined)));
+    let day: (Omit<RoutineDay, 'id' | 'weekday' | 'intensity' | 'minutes'> & { id: number | null }) | null = routineDay;
+    if (home) {
+      const byId = await exercisesById(db, home.exercises.map((e) => e.exerciseId));
+      day = {
+        id: null,
+        label: home.name,
+        exercises: home.exercises.map((e, i) => ({ ...e, id: i, position: i, exercise: byId.get(e.exerciseId)! })),
+      };
+    }
     const sets = session ? await setsForSession(db, session.id) : [];
     const owed = debts.flatMap((d) => d.allocations.filter((a) => a.day === now).map((a) => ({ debt: d, amount: a.amount })));
-    return { day, session, sets, owed };
-  });
+    return { day, home, session, sets, owed };
+  }, [preset]);
 
   const selected = useData(async (db) => {
     if (!target) return null;
@@ -57,8 +74,9 @@ export default function Workout() {
   useEffect(() => {
     const d = state.data;
     if (target || !d?.day) return;
-    const next = d.day.exercises.find((e) => d.sets.filter((s) => s.exerciseId === e.exerciseId && s.debtId == null).length < e.sets);
-    if (next) setTarget({ exerciseId: next.exerciseId, debtId: null });
+    const done = (id: string) => d.sets.filter((s) => s.exerciseId === id && s.debtId == null).length;
+    const next = d.home ? nextMove(d.day.exercises, done) : d.day.exercises.find((e) => done(e.exerciseId) < e.sets)?.exerciseId;
+    if (next) setTarget({ exerciseId: next, debtId: null });
   }, [state.data, target]);
 
   // Prefill weight and reps when the selection changes.
@@ -68,7 +86,8 @@ export default function Workout() {
     if (!s) return;
     const kg = s.last?.weightKg ?? planned?.targetWeightKg ?? 0;
     setWeight(String(displayWeight(kg, u.units)));
-    setReps(s.last?.reps ?? planned?.repMax ?? 10);
+    // A ready-made session prescribes its reps; the plan otherwise follows what was lifted last.
+    setReps((state.data?.home ? planned?.repMax : s.last?.reps) ?? planned?.repMax ?? 10);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected.data?.ex.id]);
 
@@ -86,7 +105,15 @@ export default function Workout() {
     await write(async (db) => {
       const sid = state.data?.session?.id ?? (await startSession(db, state.data?.day?.id ?? null, now));
       await logSet(db, sid, target.exerciseId, kg, reps, target.debtId);
+      const home = state.data?.home;
+      if (home) await setSetting(db, 'presetSession', `${(await activeSession(db))!.startedAt}|${home.id}`);
     });
+    // Ready-made sessions run as rounds, so move on to the next exercise after each set.
+    const d = state.data;
+    if (d?.home && d.day && target.debtId == null) {
+      const next = nextMove(d.day.exercises, (id) => d.sets.filter((s) => s.exerciseId === id && s.debtId == null).length + (id === target.exerciseId ? 1 : 0));
+      if (next) setTarget({ exerciseId: next, debtId: null });
+    }
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     setRestLeft(planned?.restS ?? 90);
   };
@@ -157,7 +184,7 @@ export default function Workout() {
                       light
                       items={[
                         { icon: 'layers', value: `${Math.min(doneFor(planned.exerciseId) + 1, planned.sets)}/${planned.sets}`, label: 'set' },
-                        { icon: 'repeat', value: `${planned.repMin}–${planned.repMax}`, label: 'reps' },
+                        { icon: 'repeat', value: repRange(planned), label: 'reps' },
                         { icon: 'clock', value: `${planned.restS}s`, label: 'rest' },
                       ]}
                     />
@@ -202,7 +229,8 @@ export default function Workout() {
               )}
 
               {d.day && (
-                <Section title={`Today · ${d.day.label}`}>
+                <Section title={d.home ? d.day.label : `Today · ${d.day.label}`}>
+                  {d.home?.run && <Txt color="muted">Run 1 km before each round.</Txt>}
                   <Card>
                     {d.day.exercises.map((e, i) => {
                       const done = doneFor(e.exerciseId);
@@ -212,7 +240,7 @@ export default function Workout() {
                           {i > 0 && <Divider />}
                           <ListRow
                             title={e.exercise.name}
-                            subtitle={`${done}/${e.sets} sets · ${e.repMin}–${e.repMax} reps`}
+                            subtitle={`${done}/${e.sets} sets · ${repRange(e)} reps`}
                             icon={done >= e.sets ? 'check-circle' : on ? 'chevron-right' : 'circle'}
                             chevron={false}
                             onPress={() => setTarget({ exerciseId: e.exerciseId, debtId: null })}
