@@ -101,3 +101,76 @@ export function buildPlan(start: string, end: string, marks: Record<string, Mark
 }
 
 export const cardioLabel = (c: CardioStatus) => (c === 'planned' ? 'Cardio day' : c === 'ok' ? 'Cardio ok' : 'Walk only');
+
+// ---------- food ladder ----------
+export interface Rung {
+  kcal: number;
+  protein: number;
+  add: string;
+}
+export const RUNGS: Rung[] = [
+  { kcal: 1050, protein: 52, add: '2 milk, 2 parathas, 1 whey scoop. Nothing else.' },
+  { kcal: 1350, protein: 110, add: 'Add 8 egg whites or 50 g soya chunks, and 250 g curd.' },
+  { kcal: 1700, protein: 150, add: 'Add 150 g chicken or paneer at lunch and 1 cup dal.' },
+  { kcal: 1900, protein: 170, add: 'Three whole-food meals with rice, plus the shake.' },
+];
+export const TRIPWIRES = [
+  'Dizziness, near fainting, or a racing heart at rest',
+  'Sleep falling apart for 3 or more nights',
+  'Main lifts down 10% or more',
+  'Illness or any injury',
+  'Cannot get through MMA',
+];
+
+// ---------- weight ----------
+// Expected fraction of starting weight by day: fast water loss first, then it slows.
+const CURVE: [number, number][] = [[0, 1], [30, 0.931], [60, 0.881], [90, 0.844]];
+export function expectedWeightKg(startKg: number, dayNo: number): number {
+  const d = Math.min(90, Math.max(0, dayNo));
+  for (let i = 1; i < CURVE.length; i++) {
+    const [d0, f0] = CURVE[i - 1];
+    const [d1, f1] = CURVE[i];
+    if (d <= d1) return startKg * (f0 + ((f1 - f0) * (d - d0)) / (d1 - d0));
+  }
+  return startKg * CURVE[CURVE.length - 1][1];
+}
+
+/** Average of the last 7 days minus the 7 days before; negative means losing. Null if either window is empty. */
+export function weeklyChangeKg(points: { date: string; kg: number }[], now: string): number | null {
+  const avg = (from: number, to: number) => {
+    const w = points.filter((p) => daysBetween(p.date, now) >= from && daysBetween(p.date, now) < to);
+    return w.length ? w.reduce((s, p) => s + p.kg, 0) / w.length : null;
+  };
+  const a = avg(0, 7);
+  const b = avg(7, 14);
+  return a == null || b == null ? null : a - b;
+}
+export const MAX_WEEKLY_LOSS_KG = 1.5;
+
+// ---------- benchmark ----------
+export interface Bench {
+  date: string;
+  seconds: number;
+  restHr: number | null;
+}
+export const BENCH_DAYS = [0, 28, 56, 84];
+export type Level = 'ok' | 'watch' | 'stepup';
+
+export function benchVerdict(base: Bench, now: Bench): { level: Level; slower: number; text: string } {
+  const slower = (now.seconds - base.seconds) / base.seconds;
+  const hrUp = base.restHr != null && now.restHr != null ? now.restHr - base.restHr : 0;
+  const pct = `${Math.round(Math.abs(slower) * 100)}%`;
+  const delta = slower >= 0 ? `${pct} slower` : `${pct} faster`;
+  if (slower > 0.1 || hrUp >= 8) return { level: 'stepup', slower, text: `${delta}${hrUp >= 8 ? `, resting heart rate up ${hrUp}` : ''}. Move up a food rung for 7 days, then retest.` };
+  if (slower > 0.05) return { level: 'watch', slower, text: `${delta}. Watch it, and add an easy walk instead of cardio.` };
+  return { level: 'ok', slower, text: `${delta}. On track, stay put.` };
+}
+
+/** "25:30" or "25.5" minutes → seconds; null if it is not a time. */
+export function parseTime(s: string): number | null {
+  const m = /^(\d{1,3}):([0-5]?\d)$/.exec(s.trim());
+  if (m) return +m[1] * 60 + +m[2];
+  const v = parseFloat(s.replace(',', '.'));
+  return v > 0 && /^[\d.,]+$/.test(s.trim()) ? Math.round(v * 60) : null;
+}
+export const fmtTime = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;

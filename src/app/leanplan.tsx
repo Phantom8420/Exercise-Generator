@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { View } from 'react-native';
-import { getSetting, setSetting } from '../db/repo/core';
+import { addBodyMetric, getSetting, listBodyMetrics, setSetting } from '../db/repo/core';
 import { addDays, daysBetween, today, weekdayOf } from '../domain/dates';
-import { buildPlan, cardioLabel, EXTRA_CARDIO_MIN, PLAN_DAYS, WEEKLY_CARDIO_CAP, type CardioStatus, type Mark, type PlanDay } from '../domain/leanplan';
+import { BENCH_DAYS, benchVerdict, buildPlan, cardioLabel, expectedWeightKg, EXTRA_CARDIO_MIN, fmtTime, MAX_WEEKLY_LOSS_KG, parseTime, PLAN_DAYS, RUNGS, TRIPWIRES, WEEKLY_CARDIO_CAP, weeklyChangeKg, type Bench, type CardioStatus, type Mark, type PlanDay } from '../domain/leanplan';
 import { fmtDate } from '../ui/format';
-import { Button, Card, Chips, Gate, ProgressBar, Row, Screen, Tag, Txt } from '../ui/kit';
+import { Button, Card, Chips, Field, Gate, ProgressBar, Row, Screen, Segmented, Tag, Txt } from '../ui/kit';
 import { space, useTheme } from '../ui/theme';
 import { useData, useWrite } from '../ui/useData';
 
@@ -12,21 +12,30 @@ const START = 'leanplan.start';
 const MARKS = 'leanplan.marks';
 const LETTER = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 
+const RUNG = 'leanplan.rung';
+const BENCH = 'leanplan.bench';
+
 interface Saved {
   start: string | null;
   marks: Record<string, Mark>;
+  rung: number;
+  bench: Bench[];
+  weights: { date: string; kg: number }[];
 }
 
 const load = async (db: Parameters<typeof getSetting>[0]): Promise<Saved> => ({
   start: await getSetting(db, START),
   marks: JSON.parse((await getSetting(db, MARKS)) ?? '{}'),
+  rung: Number((await getSetting(db, RUNG)) ?? 0),
+  bench: JSON.parse((await getSetting(db, BENCH)) ?? '[]'),
+  weights: (await listBodyMetrics(db)).flatMap((m) => (m.weightKg != null ? [{ date: m.measuredOn, kg: m.weightKg }] : [])),
 });
 
 export default function LeanPlan() {
   const state = useData(load);
   return (
     <Screen back title="90-day lean plan">
-      <Gate state={state}>{(s) => (s.start ? <Plan start={s.start} marks={s.marks} /> : <Intro />)}</Gate>
+      <Gate state={state}>{(s) => (s.start ? <Plan start={s.start} marks={s.marks} rung={s.rung} bench={s.bench} weights={s.weights} /> : <Intro />)}</Gate>
     </Screen>
   );
 }
@@ -44,7 +53,7 @@ function Intro() {
   );
 }
 
-function Plan({ start, marks }: { start: string; marks: Record<string, Mark> }) {
+function Plan({ start, marks, rung, bench, weights }: Omit<Saved, 'start'> & { start: string }) {
   const write = useWrite();
   const now = today();
   const first = addDays(start, -weekdayOf(start)); // whole Mon-Sun weeks
@@ -87,6 +96,10 @@ function Plan({ start, marks }: { start: string; marks: Record<string, Mark> }) 
           Filled is a planned session. Ringed days can take the one spare easy session, so pick one. Empty is steps only. The cap is {WEEKLY_CARDIO_CAP} sessions a week, because more costs muscle on a low intake.
         </Txt>
       </Card>
+
+      <Food rung={rung} />
+      <Weight start={start} weights={weights} now={now} />
+      <Benchmark start={start} bench={bench} now={now} />
 
       <Row style={{ justifyContent: 'space-between' }}>
         <Button small kind="ghost" title="Earlier" disabled={wk <= 0} onPress={() => setWk(wk - 1)} />
@@ -137,5 +150,87 @@ function Dot({ status }: { status: CardioStatus }) {
         backgroundColor: filled ? c.accent : 'transparent',
       }}
     />
+  );
+}
+
+function Food({ rung }: { rung: number }) {
+  const write = useWrite();
+  const r = RUNGS[Math.min(rung, RUNGS.length - 1)];
+  return (
+    <Card style={{ gap: space.s }}>
+      <Txt v="heading">Food: rung {rung}</Txt>
+      <Txt>{r.kcal} kcal, {r.protein} g protein</Txt>
+      <Txt color="muted">{r.add}</Txt>
+      <Segmented
+        label="Food rung"
+        value={rung}
+        options={RUNGS.map((_, i) => ({ value: i, label: String(i) }))}
+        onChange={(v) => write((db) => setSetting(db, RUNG, String(v)))}
+      />
+      <Txt v="caption" color="muted">Step up for 7 days if any of these shows up, then retest:</Txt>
+      {TRIPWIRES.map((t) => <Txt key={t} v="caption" color="muted">{t}</Txt>)}
+    </Card>
+  );
+}
+
+function Weight({ start, weights, now }: { start: string; weights: Saved['weights']; now: string }) {
+  const write = useWrite();
+  const [kg, setKg] = useState('');
+  const base = weights.find((w) => w.date >= start) ?? weights[0];
+  const last = weights[weights.length - 1];
+  const dayNo = daysBetween(start, now) + 1;
+  const wk = weeklyChangeKg(weights, now);
+  const fast = wk != null && wk < -MAX_WEEKLY_LOSS_KG;
+  const v = parseFloat(kg.replace(',', '.'));
+  return (
+    <Card style={{ gap: space.s }}>
+      <Txt v="heading">Weight</Txt>
+      {last && base ? (
+        <>
+          <Txt>{last.kg} kg now. Expected about {expectedWeightKg(base.kg, dayNo).toFixed(1)} kg by day {Math.max(1, dayNo)}.</Txt>
+          {wk != null && <Txt color={fast ? 'danger' : 'muted'}>{wk.toFixed(1)} kg this week{fast ? `. Faster than ${MAX_WEEKLY_LOSS_KG} kg is muscle going, so move up a food rung.` : '.'}</Txt>}
+        </>
+      ) : (
+        <Txt color="muted">Log your weight each morning. The first entry sets the baseline.</Txt>
+      )}
+      <Row gap={space.s}>
+        <Field label="Today" suffix="kg" keyboardType="decimal-pad" value={kg} onChangeText={setKg} style={{ flex: 1 }} />
+        <Button small title="Log" disabled={!(v > 20 && v < 300)} onPress={() => write((db) => addBodyMetric(db, { measuredOn: now, weightKg: v, waistCm: null, neckCm: null, hipCm: null, bodyFatPct: null, bodyFatSource: null })).then(() => setKg(''))} />
+      </Row>
+    </Card>
+  );
+}
+
+function Benchmark({ start, bench, now }: { start: string; bench: Bench[]; now: string }) {
+  const write = useWrite();
+  const [time, setTime] = useState('');
+  const [hr, setHr] = useState('');
+  const base = bench[0];
+  const due = BENCH_DAYS.map((d) => addDays(start, d)).filter((d) => d <= now && !bench.some((b) => b.date >= d)).length > 0;
+  const secs = parseTime(time);
+  const rest = hr ? parseInt(hr, 10) : null;
+  const log = () => write((db) => setSetting(db, BENCH, JSON.stringify([...bench, { date: now, seconds: secs!, restHr: rest }]))).then(() => { setTime(''); setHr(''); });
+  return (
+    <Card style={{ gap: space.s }}>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <Txt v="heading">5 km benchmark</Txt>
+        {due && <Tag label="Test due" strong />}
+      </Row>
+      <Txt v="caption" color="muted">Days 1, 29, 57 and 85. Run it fed at an easy-hard effort, with the same route each time. Note your resting heart rate on waking.</Txt>
+      {bench.map((b, i) => {
+        const vd = i > 0 ? benchVerdict(base, b) : null;
+        return (
+          <View key={b.date + i} style={{ gap: 2 }}>
+            <Txt>{fmtDate(b.date)}: {fmtTime(b.seconds)}{b.restHr ? `, resting ${b.restHr}` : ''}{i === 0 ? ' (baseline)' : ''}</Txt>
+            {vd && <Txt v="caption" color={vd.level === 'ok' ? 'muted' : 'danger'}>{vd.text}</Txt>}
+          </View>
+        );
+      })}
+      <Row gap={space.s}>
+        <Field label="5 km time" placeholder="27:30" value={time} onChangeText={setTime} style={{ flex: 1 }} />
+        <Field label="Resting HR" suffix="bpm" keyboardType="number-pad" value={hr} onChangeText={setHr} style={{ flex: 1 }} />
+      </Row>
+      <Button small title="Log test" disabled={secs == null} onPress={log} />
+    </Card>
   );
 }

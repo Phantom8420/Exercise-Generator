@@ -54,3 +54,30 @@ describe('leanplan', () => {
     expect(p[2].notes.join(' ')).toContain('dropped');
   });
 });
+
+import { benchVerdict, expectedWeightKg, fmtTime, parseTime, weeklyChangeKg } from '../leanplan';
+
+describe('leanplan tracking', () => {
+  it('judges the benchmark against the baseline', () => {
+    const base = { date: MON, seconds: 1500, restHr: 60 };
+    expect(benchVerdict(base, { ...base, seconds: 1540 }).level).toBe('ok');
+    expect(benchVerdict(base, { ...base, seconds: 1600 }).level).toBe('watch');
+    expect(benchVerdict(base, { ...base, seconds: 1700 }).level).toBe('stepup');
+    expect(benchVerdict(base, { ...base, restHr: 68 }).level).toBe('stepup');
+  });
+
+  it('parses and formats times', () => {
+    expect(parseTime('25:30')).toBe(1530);
+    expect(parseTime('25.5')).toBe(1530);
+    expect(parseTime('abc')).toBeNull();
+    expect(fmtTime(1530)).toBe('25:30');
+  });
+
+  it('follows the expected weight curve and measures weekly change', () => {
+    expect(expectedWeightKg(80, 0)).toBe(80);
+    expect(expectedWeightKg(80, 90)).toBeCloseTo(67.5, 1);
+    const pts = [{ date: '2026-01-01', kg: 80 }, { date: '2026-01-09', kg: 78 }];
+    expect(weeklyChangeKg(pts, '2026-01-10')).toBeCloseTo(-2);
+    expect(weeklyChangeKg(pts.slice(1), '2026-01-10')).toBeNull();
+  });
+});
