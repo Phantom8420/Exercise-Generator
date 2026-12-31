@@ -94,6 +94,11 @@ export default function Home() {
               </Card>
             )}
 
+            <Card onPress={() => router.push('/leanplan')} label="Open the 90-day lean plan">
+              <Txt v="heading">90-day lean plan</Txt>
+              <Txt color="muted">Your week, cardio days, and what moves when you miss one.</Txt>
+            </Card>
+
             <Card onPress={() => router.push('/hyrox')} label="Open HYROX sessions">
               <Txt v="heading">HYROX anywhere</Txt>
               <Txt color="muted">Race stations and runs, with little or no kit.</Txt>

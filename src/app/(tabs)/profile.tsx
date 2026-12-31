@@ -25,6 +25,7 @@ export default function Profile() {
             { icon: 'activity', title: 'Body metrics', subtitle: 'Weight, body fat, BMR and TDEE', href: '/metrics' },
             { icon: 'calendar', title: 'Routines', subtitle: d.routine ? `Active: ${d.routine.name}` : 'None yet', href: '/routines' },
             { icon: 'tool', title: 'Equipment', subtitle: 'What you have, and where', href: '/equipment' },
+            { icon: 'target', title: '90-day lean plan', subtitle: 'Weekly schedule, cardio days, missed-day moves', href: '/leanplan' },
             { icon: 'trending-up', title: 'Max plan', subtitle: 'The most training your week can hold', href: '/maxplan' },
             { icon: 'smile', title: 'Face', subtitle: 'What works, ranked by evidence', href: '/face' },
             { icon: 'shopping-bag', title: 'Wardrobe', subtitle: 'Your outfits, picked for the day', href: '/wardrobe' },
